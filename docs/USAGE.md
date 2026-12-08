@@ -65,6 +65,39 @@ Press **1** through **4**, or turn the wheel while holding the trigger key, to c
 Use the page control to jump to a page; use the zoom buttons or **Ctrl** plus the wheel to zoom.
 Press **Esc** to close an explanation.
 
+## Viewer toolbar and shortcuts
+
+The toolbar works like the PDF viewers in Firefox and Edge: sidebar (thumbnails and outline), find, page number,
+zoom presets, rotate, print, download, Save As, presentation mode, and **More tools** for less-used actions and the theme.
+
+| Shortcut | Action |
+| --- | --- |
+| **Ctrl+F**, **F3** / **Shift+F3** | Find, next / previous match |
+| **Ctrl+S** | Save as |
+| **Ctrl+P** | Print |
+| **Ctrl+O** | Open a PDF |
+| **Ctrl +**, **Ctrl −**, **Ctrl+0** | Zoom in, zoom out, reset zoom |
+| **F4** | Toggle the sidebar |
+| **F5** | Presentation mode |
+| **R** / **Shift+R** | Rotate clockwise / counterclockwise |
+| **Home** / **End** | First / last page |
+| **S**, **H**, **D**, **N**, **E**, **L** | Select, highlight, pen, note, eraser, circle to search |
+| **Ctrl+Z** | Undo the last annotation change |
+| **?** | Show all shortcuts |
+
+Choose **Light**, **Dark** or **System** theme from **More tools** or in the settings.
+
+## Annotate and circle to search
+
+- **Highlight** (H): select text to highlight it.
+- **Pen** (D): draw freehand on the page.
+- **Note** (N): click to place a note, type, then select **Done**.
+- **Eraser** (E): click an annotation to remove it.
+- **Circle to search** (L): draw a loop around a region. Sci-Synth sends an image of that region to your AI provider
+  and shows the explanation.
+
+Annotations are saved in IndexedDB for each document and come back when you reopen it.
+
 ## Work with scanned pages
 
 Quick offline OCR uses bundled English Tesseract assets when **Quick offline OCR** is enabled.
@@ -75,7 +108,10 @@ Select **Read with AI** in the **Document** panel to request a page transcriptio
 Disable AI page transcription, image-based explanations, and document briefs to avoid those automatic AI requests.
 Questions and explanations still send text to the configured endpoint.
 
-## Simulate (optional, local backend)
+## Simulate (developer builds only)
+
+This feature is not in the Chrome Web Store build. It is available only in `npm run dev` builds or builds made with
+`VITE_DEV_FEATURES=1`.
 
 The backend never executes code written by the model. It asks the model for a JSON equation spec, checks every
 expression against a fixed list of math operations, and integrates it with SciPy under time limits.

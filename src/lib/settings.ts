@@ -33,7 +33,7 @@ export const PROVIDER_INFO: Record<Provider, { label: string; needsKey: boolean;
   openai: {
     label: 'OpenAI / OpenAI-compatible',
     needsKey: true,
-    hint: 'Works with OpenAI, Groq, OpenRouter, Together, etc. â€” just change the base URL.',
+    hint: 'Works with OpenAI, Groq, OpenRouter, Together, etc. — just change the base URL.',
   },
   anthropic: { label: 'Anthropic Claude', needsKey: true, hint: 'Key from console.anthropic.com' },
   gemini: { label: 'Google Gemini', needsKey: true, hint: 'Key from aistudio.google.com' },

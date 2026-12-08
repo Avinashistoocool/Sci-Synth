@@ -27,12 +27,12 @@ Compress-Archive -Path dist\* -DestinationPath sci-synth-1.0.0.zip -Force
 | --- | --- | --- |
 | Name | "Sci-Synth" | Ready |
 | Short description | Up to 132 characters; the manifest description is used | Ready |
-| Detailed description | What it does, the opt-in viewer, BYO AI key, no analytics | To write (use the README) |
+| Detailed description | What it does, the opt-in viewer, BYO AI key, no analytics | Ready: `docs/STORE_LISTING.md` |
 | Icon | 128x128 PNG | Ready: `public/icons/icon128.png` (same as `docs/brand/sci-synth-mark-128.png`) |
-| Screenshots | 1 to 5, 1280x800 or 640x400 | To do (real screenshots of the viewer and settings) |
+| Screenshots | 1 to 5, 1280x800 or 640x400 | Ready: five 1280x800 PNGs (explain, ask, annotate and circle to search, dark theme, settings); order in `docs/STORE_LISTING.md` |
 | Small promo tile | 440x280 PNG | Ready: `docs/brand/promo-small-440x280.png` |
 | Marquee promo tile | 1400x560 PNG (optional) | Ready: `docs/brand/marquee-1400x560.png` |
-| Category | Education or Productivity | To choose |
+| Category | Education or Productivity | Ready: **Education** (built for students and researchers learning from scientific papers) |
 | Language | English | Ready |
 | Homepage | <https://avinashistoocool.github.io/Sci-Synth/> | Ready |
 | Support URL | <https://github.com/Avinashistoocool/Sci-Synth/issues> | Ready |
@@ -84,8 +84,8 @@ Suggested statement:
 | Broad host permissions | No required host access; `http://*/*` and `https://*/*` are optional and requested per site. | Be ready to explain the per-site requests. Consider listing the common provider hosts explicitly. |
 | `webRequest` | Optional; requested only for the allowlist. | If the reviewer objects, remove the allowlist feature and the `webRequest` entry; the toolbar and menu still work. |
 | Taking over the PDF viewer | Not done; the built-in viewer stays the default. | None. |
-| Simulator | Not part of the extension package; the feature is hidden unless the user sets a local URL. The backend runs a fixed SciPy solver on a validated JSON spec and never executes model-written code. | Mention it in the description only as an optional local developer tool, or not at all. |
-| Missing assets | Icon, 440x280 promo tile and 1400x560 marquee are ready in `docs/brand/`. | Screenshots (1280x800) and detailed description. |
+| Simulator | Not part of the extension package; the viewer panel and its settings are compiled out of store builds (enabled only by `npm run dev` or `VITE_DEV_FEATURES=1`). The backend runs a fixed SciPy solver on a validated JSON spec and never executes model-written code. | Mention it in the description only as an optional local developer tool, or not at all. |
+| Missing assets | Icon, 440x280 promo tile, 1400x560 marquee, screenshots and detailed description are ready. | None. |
 | Icon quality | Designed mark (page + integral), with a pixel-hinted 16 px version. | None. |
 
 ## 10. After publication
