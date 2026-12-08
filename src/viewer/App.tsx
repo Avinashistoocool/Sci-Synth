@@ -1,6 +1,6 @@
 ﻿import { GlobalWorkerOptions, getDocument, type PDFDocumentProxy, type PageViewport } from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { cropRegion } from '../lib/crop';
 import { cache } from '../lib/db';
 import { DocContext, type AiState, type BriefState, type OcrState } from '../lib/docContext';
@@ -232,10 +232,150 @@ export function App() {
     [fitScale],
   );
 
-  const zoomStep = useCallback((dir: 1 | -1) => {
-    setZoomMode('custom');
-    setScale((s) => clampScale(dir > 0 ? s * 1.15 : s / 1.15));
+  // ---------- zoom anchoring ----------
+  /** A point of a page that must stay under client (cx, cy) after the next scale change. */
+  const zoomAnchor = useRef<{ page: number; fx: number; fy: number; cx: number; cy: number } | null>(null);
+
+  const captureAnchor = useCallback((cx: number, cy: number) => {
+    const wrap = pagesRef.current;
+    if (!wrap) return null;
+    let best: HTMLElement | null = null;
+    let bestD = Infinity;
+    for (const el of wrap.querySelectorAll<HTMLElement>('.page')) {
+      const r = el.getBoundingClientRect();
+      const d = cy < r.top ? r.top - cy : cy > r.bottom ? cy - r.bottom : 0;
+      if (d < bestD) {
+        bestD = d;
+        best = el;
+      }
+      if (d === 0 || r.top > cy) break;
+    }
+    if (!best) return null;
+    const r = best.getBoundingClientRect();
+    return { page: Number(best.dataset.page), fx: (cx - r.left) / r.width, fy: (cy - r.top) / r.height, cx, cy };
   }, []);
+
+  const viewCenter = () => {
+    const r = scrollRef.current?.getBoundingClientRect();
+    return r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
+  };
+
+  const clearPreview = () => {
+    const wrap = pagesRef.current;
+    if (wrap) {
+      wrap.style.transform = '';
+      wrap.style.transformOrigin = '';
+      wrap.style.willChange = '';
+    }
+  };
+
+  // After a scale change, drop the pinch preview and scroll the anchored point back under the cursor.
+  useLayoutEffect(() => {
+    clearPreview();
+    const a = zoomAnchor.current;
+    zoomAnchor.current = null;
+    const sc = scrollRef.current;
+    const el = a && pagesRef.current?.querySelector<HTMLElement>(`.page[data-page="${a.page}"]`);
+    if (!a || !sc || !el) return;
+    const r = el.getBoundingClientRect();
+    sc.scrollLeft += r.left + a.fx * r.width - a.cx;
+    sc.scrollTop += r.top + a.fy * r.height - a.cy;
+  }, [scale]);
+
+  const zoomStep = useCallback(
+    (dir: 1 | -1) => {
+      const cur = scaleRef.current;
+      const s = clampScale(dir > 0 ? cur * 1.15 : cur / 1.15);
+      setZoomMode('custom');
+      if (s === cur) return;
+      const c = viewCenter();
+      zoomAnchor.current = c && captureAnchor(c.x, c.y);
+      setScale(s);
+    },
+    [captureAnchor],
+  );
+
+  // Pinch (trackpad Ctrl+wheel, Safari gestures): preview with a CSS transform, re-render crisply once it settles.
+  const pinch = useRef<{ base: number; target: number; raf: number; timer: number } | null>(null);
+
+  const commitPinch = useCallback(() => {
+    const p = pinch.current;
+    if (!p) return;
+    pinch.current = null;
+    cancelAnimationFrame(p.raf);
+    clearTimeout(p.timer);
+    const s = clampScale(p.target);
+    setZoomMode('custom');
+    if (Math.abs(s - scaleRef.current) < 0.001) {
+      zoomAnchor.current = null;
+      clearPreview();
+    } else setScale(s);
+  }, []);
+
+  const pinchTo = useCallback(
+    (next: (base: number, target: number) => number, cx: number, cy: number) => {
+      const wrap = pagesRef.current;
+      const sc = scrollRef.current;
+      if (!wrap || !sc || !pdfRef.current) return;
+      let p = pinch.current;
+      if (!p) {
+        const r = sc.getBoundingClientRect();
+        if (cx < r.left || cx > r.right || cy < r.top || cy > r.bottom) ({ x: cx, y: cy } = viewCenter()!);
+        zoomAnchor.current = captureAnchor(cx, cy);
+        const wr = wrap.getBoundingClientRect();
+        wrap.style.transformOrigin = `${cx - wr.left}px ${cy - wr.top}px`;
+        wrap.style.willChange = 'transform';
+        p = pinch.current = { base: scaleRef.current, target: scaleRef.current, raf: 0, timer: 0 };
+      }
+      const cur = p;
+      cur.target = Math.min(MAX_SCALE, Math.max(MIN_SCALE, next(cur.base, cur.target)));
+      if (!cur.raf)
+        cur.raf = requestAnimationFrame(() => {
+          cur.raf = 0;
+          if (pinch.current === cur) wrap.style.transform = `scale(${cur.target / cur.base})`;
+        });
+      clearTimeout(cur.timer);
+      cur.timer = window.setTimeout(commitPinch, 180);
+    },
+    [captureAnchor, commitPinch],
+  );
+
+  useEffect(() => {
+    // Window-level and non-passive, so Ctrl+wheel anywhere never zooms the browser page.
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
+      // Trackpads send small fractional deltas; a mouse notch (~100) is capped to one ~1.28x step.
+      const d = Math.max(-25, Math.min(25, e.deltaY * unit));
+      pinchTo((_, t) => t * Math.exp(-d * 0.01), e.clientX, e.clientY);
+    };
+    type GestureEv = Event & { scale: number; clientX: number; clientY: number };
+    let gestureBase = 0;
+    const gStart = (e: Event) => {
+      e.preventDefault();
+      gestureBase = pinch.current?.base ?? scaleRef.current;
+    };
+    const gChange = (e: Event) => {
+      e.preventDefault();
+      const g = e as GestureEv;
+      pinchTo(() => gestureBase * g.scale, g.clientX, g.clientY);
+    };
+    const gEnd = (e: Event) => {
+      e.preventDefault();
+      commitPinch();
+    };
+    window.addEventListener('wheel', onWheel, { passive: false });
+    window.addEventListener('gesturestart', gStart);
+    window.addEventListener('gesturechange', gChange);
+    window.addEventListener('gestureend', gEnd);
+    return () => {
+      window.removeEventListener('wheel', onWheel);
+      window.removeEventListener('gesturestart', gStart);
+      window.removeEventListener('gesturechange', gChange);
+      window.removeEventListener('gestureend', gEnd);
+    };
+  }, [pinchTo, commitPinch]);
 
   // Fit modes follow the window / sidebars.
   useEffect(() => {
@@ -863,17 +1003,14 @@ export function App() {
     if (keyHeld.current || exploreRef.current) scheduleHitTest();
   };
 
-  // Ctrl+wheel zooms; Alt+wheel changes hover granularity. Must be non-passive to preventDefault.
+  // Alt+wheel changes hover granularity (Ctrl+wheel zoom is handled at window level). Non-passive to preventDefault.
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     let acc = 0;
     const fn = (e: WheelEvent) => {
-      if (e.ctrlKey) {
-        e.preventDefault();
-        setZoomMode('custom');
-        setScale((s) => clampScale(s * (e.deltaY < 0 ? 1.1 : 1 / 1.1)));
-      } else if (keyHeld.current) {
+      if (e.ctrlKey) return;
+      if (keyHeld.current) {
         e.preventDefault();
         acc += e.deltaY;
         if (Math.abs(acc) >= 60) {
