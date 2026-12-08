@@ -93,7 +93,7 @@ Choose **Light**, **Dark** or **System** theme from **More tools** or in the set
 - **Pen** (D): draw freehand on the page.
 - **Note** (N): click to place a note, type, then select **Done**.
 - **Eraser** (E): click an annotation to remove it.
-- **Circle to search** (L): draw a loop around a region. Sci-Synth sends an image of that region to your AI provider
+- **Circle to search** (the labelled button on the right of the toolbar, or L): draw a loop around a region. Sci-Synth sends an image of that region to your AI provider
   and shows the explanation.
 
 Annotations are saved in IndexedDB for each document and come back when you reopen it.

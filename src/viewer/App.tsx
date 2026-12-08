@@ -28,6 +28,7 @@ import { applyTheme, type ThemePref } from '../lib/theme';
 import { Toolbar, type ZoomMode } from './Toolbar';
 import { ThumbSidebar } from './ThumbSidebar';
 import { FindBar } from './FindBar';
+import { Icon } from './icons';
 import { findAll, type FindMatch } from './find';
 import { downloadPdf, pdfFileName, printPdf, saveAsPdf } from './fileActions';
 import { Modal } from './Menu';
@@ -94,6 +95,11 @@ export function App() {
   const [brief, setBrief] = useState<BriefState>({ status: 'idle' });
   const [sidebar, setSidebar] = useState(true);
   const [exploreMode, setExploreMode] = useState(false);
+  const [tipsSeen, setTipsSeen] = useState(() => localStorage.getItem('scisynth.tipsSeen') === '1');
+  const dismissTips = () => {
+    localStorage.setItem('scisynth.tipsSeen', '1');
+    setTipsSeen(true);
+  };
   const [highlight, setHighlight] = useState<{ rects: Rect[]; kind: TargetKind | 'selection' } | null>(null);
   const [popover, setPopover] = useState<Explanation | null>(null);
   const [graph, setGraph] = useState<DoubtGraph | null>(null);
@@ -942,7 +948,10 @@ export function App() {
         if (!explainSelection()) scheduleHitTest();
         return;
       }
-      if (e.key === 'Escape') closePopover();
+      if (e.key === 'Escape') {
+        closePopover();
+        setTools((t) => (t.tool === 'lasso' ? { ...t, tool: 'select' } : t));
+      }
       const typing = (e.target as HTMLElement)?.closest?.('input, textarea, select');
       if (!typing && (keyHeld.current || exploreRef.current) && !e.ctrlKey && !e.metaKey) {
         const n = { '1': 'auto', '2': 'word', '3': 'sentence', '4': 'paragraph' }[e.key] as Granularity | undefined;
@@ -1404,6 +1413,36 @@ export function App() {
           focusTick={findFocus}
         />
       )}
+      {pdf && settings && !isConfigured(settings) ? (
+        <div className="tip-bar warn" role="status">
+          <span>
+            <b>Connect an AI provider</b> to use explanations and circle to search. Sci-Synth uses your own API key.
+          </span>
+          <span className="tip-actions">
+            <button className="btn primary" onClick={() => chrome.runtime.openOptionsPage()}>
+              Open Settings
+            </button>
+          </span>
+        </div>
+      ) : (
+        pdf &&
+        !tipsSeen && (
+          <div className="tip-bar" role="status">
+            <span className="tip-item">
+              <Icon.sparkle size={15} /> Hold <kbd>{triggerLabel}</kbd> and hover any sentence, equation or figure to explain it
+            </span>
+            <span className="tip-item">
+              <Icon.lasso size={15} /> Press <kbd>L</kbd> or click <b>Circle to search</b>, then circle a region
+            </span>
+            <span className="tip-actions">
+              <button className="btn" onClick={dismissTips}>
+                Got it
+              </button>
+            </span>
+          </div>
+        )
+      )}
+      {tools.tool === 'lasso' && pdf && <div className="lasso-hint">Draw a circle around anything to explain it · Esc to cancel</div>}
 
       {progress !== null && (
         <div className="progress">

@@ -57,7 +57,6 @@ const TOOLS: { id: AnnotationTool; label: string; key: string; icon: () => JSX.E
   { id: 'pen', label: 'Draw', key: 'D', icon: () => <Icon.pen /> },
   { id: 'note', label: 'Add note', key: 'N', icon: () => <Icon.note /> },
   { id: 'eraser', label: 'Eraser', key: 'E', icon: () => <Icon.eraser /> },
-  { id: 'lasso', label: 'Circle to search: circle anything to explain it', key: 'L', icon: () => <Icon.lasso /> },
 ];
 
 export function Toolbar(p: Props) {
@@ -166,7 +165,7 @@ export function Toolbar(p: Props) {
           {TOOLS.map((t) => (
             <button
               key={t.id}
-              className={`tb-btn${tool === t.id ? ' on' : ''}${t.id === 'lasso' ? ' lasso-btn' : ''}`}
+              className={`tb-btn${tool === t.id ? ' on' : ''}`}
               title={`${t.label} (${t.key})`}
               aria-pressed={tool === t.id}
               onClick={() => setTool(t.id)}
@@ -207,6 +206,15 @@ export function Toolbar(p: Props) {
       </div>
 
       <div className="tb-group tb-right">
+        <button
+          className={`explore-toggle lasso-toggle${tool === 'lasso' ? ' on' : ''}`}
+          onClick={() => setTool('lasso')}
+          disabled={!pdf}
+          aria-pressed={tool === 'lasso'}
+          title="Circle to search: draw a circle around anything (text, figure, equation) to explain it (L)"
+        >
+          <Icon.lasso size={16} /> Circle to search
+        </button>
         <button
           className={`explore-toggle${p.exploreMode ? ' on' : ''}`}
           onClick={p.onExplore}

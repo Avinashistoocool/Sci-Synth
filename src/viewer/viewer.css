@@ -255,6 +255,61 @@ button:disabled {
 .explore-toggle:disabled {
   opacity: 0.4;
 }
+.lasso-toggle {
+  color: var(--text);
+  border-color: rgb(var(--accent-rgb) / 0.6);
+}
+.tip-bar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 8px 14px;
+  font-size: 13px;
+  background: rgb(var(--accent-rgb) / 0.1);
+  border-bottom: 1px solid rgb(var(--accent-rgb) / 0.35);
+  color: var(--text);
+}
+.tip-bar.warn {
+  background: rgba(234, 160, 40, 0.12);
+  border-bottom-color: rgba(234, 160, 40, 0.45);
+}
+.tip-bar .tip-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.tip-bar kbd {
+  font: inherit;
+  font-size: 11.5px;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: var(--panel);
+}
+.tip-bar .tip-actions {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 8px;
+}
+.tip-bar a {
+  color: var(--accent);
+}
+.lasso-hint {
+  position: fixed;
+  left: 50%;
+  top: 64px;
+  transform: translateX(-50%);
+  background: var(--panel);
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  padding: 6px 16px;
+  font-size: 13px;
+  z-index: 20;
+  pointer-events: none;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+}
 .btn {
   background: var(--panel-2);
   color: var(--text);
