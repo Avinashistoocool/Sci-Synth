@@ -25,6 +25,8 @@ export interface Settings {
   /** Transcribe scanned pages you're viewing with the vision model. */
   aiOcr: boolean;
   vision: boolean;
+  /** Viewer/options colour theme. */
+  theme: 'system' | 'light' | 'dark';
 }
 
 export const PROVIDER_INFO: Record<Provider, { label: string; needsKey: boolean; hint: string }> = {
@@ -64,6 +66,7 @@ export const DEFAULT_SETTINGS: Settings = {
   ocr: true,
   aiOcr: true,
   vision: true,
+  theme: 'system',
 };
 
 function merge(raw: Partial<Settings> | undefined): Settings {
