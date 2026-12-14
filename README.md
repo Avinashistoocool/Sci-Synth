@@ -28,6 +28,20 @@ To open a PDF in Sci-Synth, do one of these:
 - In the viewer, click **Open PDF** or drop a PDF file onto it.
 - Optional: add a site to **Sites that open in Sci-Synth** in the settings, or select **Always open PDFs from this site in Sci-Synth** in the viewer's **Document** panel. This is off by default and applies only to the sites that you add.
 
+## Install
+
+Download `sci-synth-<version>.zip` from the [latest release](https://github.com/Avinashistoocool/Sci-Synth/releases/latest).
+
+1. Unzip it to a folder that you'll keep. The browser loads the extension from that folder.
+2. Open `chrome://extensions` (or `edge://extensions`).
+3. Enable **Developer mode**.
+4. Select **Load unpacked** and select the unzipped folder, the one that contains `manifest.json`.
+5. Open the Sci-Synth settings (right-click the toolbar icon → **Options**) and add your AI provider.
+
+**Where is the `dist` folder?** `dist/` is a build output and isn't stored in this repository.
+`npm run build` creates it (see [Install from source](#install-from-source)).
+If you just want to use Sci-Synth, use the release zip; it contains the same files as `dist/`.
+
 ## Install from source
 
 Requirements: Node.js 20 or later with npm, and Chrome, Edge or another Chromium browser.

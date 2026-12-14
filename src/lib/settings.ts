@@ -25,13 +25,15 @@ export interface Settings {
   /** Transcribe scanned pages you're viewing with the vision model. */
   aiOcr: boolean;
   vision: boolean;
+  /** Viewer/options colour theme. */
+  theme: 'system' | 'light' | 'dark';
 }
 
 export const PROVIDER_INFO: Record<Provider, { label: string; needsKey: boolean; hint: string }> = {
   openai: {
     label: 'OpenAI / OpenAI-compatible',
     needsKey: true,
-    hint: 'Works with OpenAI, Groq, OpenRouter, Together, etc. â€” just change the base URL.',
+    hint: 'Works with OpenAI, Groq, OpenRouter, Together, etc. — just change the base URL.',
   },
   anthropic: { label: 'Anthropic Claude', needsKey: true, hint: 'Key from console.anthropic.com' },
   gemini: { label: 'Google Gemini', needsKey: true, hint: 'Key from aistudio.google.com' },
@@ -64,6 +66,7 @@ export const DEFAULT_SETTINGS: Settings = {
   ocr: true,
   aiOcr: true,
   vision: true,
+  theme: 'system',
 };
 
 function merge(raw: Partial<Settings> | undefined): Settings {

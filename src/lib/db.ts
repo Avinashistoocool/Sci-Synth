@@ -1,6 +1,7 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import type { PageData } from './extract';
 import type { Concept, ThoughtNode } from './graph';
+import type { Annotation } from '../viewer/annotations/types';
 
 export interface DocRecord {
   fp: string;
@@ -21,6 +22,7 @@ interface Schema extends DBSchema {
   answers: { key: string; value: { key: string; text: string; at: number } };
   nodes: { key: string; value: ThoughtNode; indexes: { fp: string } };
   concepts: { key: string; value: Concept; indexes: { fp: string } };
+  annotations: { key: string; value: Annotation; indexes: { fp: string } };
 }
 
 const DB_NAME = 'pdf-ai-explorer';
@@ -32,7 +34,7 @@ const DB_TIMEOUT_MS = 4000;
 
 /** Resolves to null if IndexedDB is blocked (e.g. an old tab holds an older version) or fails. */
 function openWithTimeout(): Promise<IDBPDatabase<Schema> | null> {
-  const open = openDB<Schema>(DB_NAME, 2, {
+  const open = openDB<Schema>(DB_NAME, 3, {
     // Another tab with a newer version wants to upgrade: let go so it isn't stuck.
     blocking() {
       void open.then((d) => d.close());
@@ -53,6 +55,9 @@ function openWithTimeout(): Promise<IDBPDatabase<Schema> | null> {
       if (oldVersion < 2) {
         d.createObjectStore('nodes', { keyPath: 'id' }).createIndex('fp', 'fp');
         d.createObjectStore('concepts', { keyPath: 'id' }).createIndex('fp', 'fp');
+      }
+      if (oldVersion < 3) {
+        d.createObjectStore('annotations', { keyPath: 'id' }).createIndex('fp', 'fp');
       }
     },
   });
@@ -137,6 +142,19 @@ export const graphStore = {
       },
       { nodes: 0, concepts: 0 },
     ),
+};
+
+/** Per-PDF annotations (highlights, ink, notes). Not cleared by "Clear cache". */
+export const annotationDb = {
+  load: (fp: string) => safe(async () => (await db()).getAllFromIndex('annotations', 'fp', fp), [] as Annotation[]),
+  put: (a: Annotation) => safe(async () => void (await (await db()).put('annotations', a)), undefined),
+  remove: (ids: string[]) =>
+    safe(async () => {
+      const tx = (await db()).transaction('annotations', 'readwrite');
+      await Promise.all([...ids.map((id) => tx.store.delete(id)), tx.done]);
+    }, undefined),
+  count: () => safe(async () => (await db()).count('annotations'), 0),
+  clear: () => safe(async () => void (await (await db()).clear('annotations')), undefined),
 };
 
 export const cache = {

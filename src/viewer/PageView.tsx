@@ -1,20 +1,35 @@
-import { RenderingCancelledException, TextLayer, type PDFDocumentProxy } from 'pdfjs-dist';
-import { memo, useEffect, useRef, useState } from 'react';
+import { RenderingCancelledException, TextLayer, type PDFDocumentProxy, type PDFPageProxy } from 'pdfjs-dist';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import type { Box } from '../lib/extract';
+import { AnnotationOverlay, type ToolState } from './annotations/Overlay';
+
+export interface PageFind {
+  rects: Box[][];
+  /** Index into rects of the current match, or -1. */
+  active: number;
+}
 
 interface Props {
   pdf: PDFDocumentProxy;
   pageNum: number;
   scale: number;
+  /** Extra clockwise rotation applied by the user (0/90/180/270). */
+  rotation: number;
   baseSize: { w: number; h: number };
   ocr?: 'AI' | 'OCR';
+  tools: ToolState;
+  find?: PageFind;
+  onLasso?: (page: number, box: Box, cssRect: { x: number; y: number; w: number; h: number }) => void;
 }
 
-function PageViewImpl({ pdf, pageNum, scale, baseSize, ocr }: Props) {
+type Mat = [number, number, number, number, number, number];
+
+function PageViewImpl({ pdf, pageNum, scale, rotation, baseSize, ocr, tools, find, onLasso }: Props) {
   const rootRef = useRef<HTMLDivElement>(null);
   const canvasHost = useRef<HTMLDivElement>(null);
   const textHost = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
-  const [size, setSize] = useState(baseSize);
+  const [page, setPage] = useState<PDFPageProxy | null>(null);
 
   useEffect(() => {
     const el = rootRef.current!;
@@ -27,22 +42,32 @@ function PageViewImpl({ pdf, pageNum, scale, baseSize, ocr }: Props) {
   }, []);
 
   useEffect(() => {
-    if (!visible) {
-      canvasHost.current?.replaceChildren();
-      textHost.current?.replaceChildren();
+    if (!visible || page) return;
+    let off = false;
+    pdf.getPage(pageNum).then((p) => !off && setPage(p), () => {});
+    return () => {
+      off = true;
+    };
+  }, [visible, page, pdf, pageNum]);
+
+  const vp = useMemo(
+    () => page?.getViewport({ scale, rotation: (page.rotate + rotation) % 360 }) ?? null,
+    [page, scale, rotation],
+  );
+
+  useEffect(() => {
+    if (!visible || !page || !vp) {
+      if (!visible) {
+        canvasHost.current?.replaceChildren();
+        textHost.current?.replaceChildren();
+      }
       return;
     }
     let cancelled = false;
-    let renderTask: ReturnType<Awaited<ReturnType<PDFDocumentProxy['getPage']>>['render']> | null = null;
+    let renderTask: ReturnType<PDFPageProxy['render']> | null = null;
     let textLayer: TextLayer | null = null;
 
     (async () => {
-      const page = await pdf.getPage(pageNum);
-      if (cancelled) return;
-      const vp = page.getViewport({ scale });
-      const raw = page.getViewport({ scale: 1 });
-      setSize({ w: raw.width, h: raw.height });
-
       const dpr = Math.min(window.devicePixelRatio || 1, 3);
       const canvas = document.createElement('canvas');
       canvas.width = Math.floor(vp.width * dpr);
@@ -73,23 +98,41 @@ function PageViewImpl({ pdf, pageNum, scale, baseSize, ocr }: Props) {
       renderTask?.cancel();
       textLayer?.cancel();
     };
-  }, [visible, scale, pdf, pageNum]);
+  }, [visible, vp, page, pageNum]);
+
+  const swap = rotation % 180 !== 0;
+  const w = vp ? vp.width : (swap ? baseSize.h : baseSize.w) * scale;
+  const h = vp ? vp.height : (swap ? baseSize.w : baseSize.h) * scale;
+  const m = vp?.transform as Mat | undefined;
 
   return (
     <div
       ref={rootRef}
       className="page"
       data-page={pageNum}
-      style={
-        {
-          width: size.w * scale,
-          height: size.h * scale,
-          '--scale-factor': scale,
-        } as React.CSSProperties
-      }
+      style={{ width: w, height: h, '--scale-factor': scale } as React.CSSProperties}
     >
       <div ref={canvasHost} className="canvas-host" />
       <div ref={textHost} className="text-host" />
+      {m && find && find.rects.length > 0 && (
+        <svg className="find-layer" width={w} height={h} aria-hidden="true">
+          <g transform={`matrix(${m.join(' ')})`}>
+            {find.rects.map((rs, i) =>
+              rs.map((r, j) => (
+                <rect
+                  key={`${i}-${j}`}
+                  className={i === find.active ? 'find-hit active' : 'find-hit'}
+                  x={r.x0}
+                  y={r.y0}
+                  width={r.x1 - r.x0}
+                  height={r.y1 - r.y0}
+                />
+              )),
+            )}
+          </g>
+        </svg>
+      )}
+      {m && <AnnotationOverlay page={pageNum} transform={m} width={w} height={h} tools={tools} onLasso={onLasso} />}
       {!visible && <div className="page-num-placeholder">{pageNum}</div>}
       {ocr && (
         <div className={`ocr-badge ${ocr === 'AI' ? 'ai' : ''}`} title={ocr === 'AI' ? 'Transcribed by your AI model' : 'Quick OCR text'}>

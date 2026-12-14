@@ -1,6 +1,6 @@
 ﻿import { GlobalWorkerOptions, getDocument, type PDFDocumentProxy, type PageViewport } from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { cropRegion } from '../lib/crop';
 import { cache } from '../lib/db';
 import { DocContext, type AiState, type BriefState, type OcrState } from '../lib/docContext';
@@ -22,8 +22,23 @@ import {
 import { GRANULARITIES, KIND_LABEL, pickTarget, type Granularity, type Target, type TargetKind } from '../lib/target';
 import { ConceptList, DoubtTree } from './DoubtsPanel';
 import { ConceptChips, Md, ThreadView, type PendingAsk } from './Thread';
-import { PageView } from './PageView';
+import { PageView, type PageFind } from './PageView';
 import { SimulatePanel } from './SimulatePanel';
+import { applyTheme, type ThemePref } from '../lib/theme';
+import { Toolbar, type ZoomMode } from './Toolbar';
+import { ThumbSidebar } from './ThumbSidebar';
+import { FindBar } from './FindBar';
+import { Icon } from './icons';
+import { findAll, type FindMatch } from './find';
+import { downloadPdf, pdfFileName, printPdf, saveAsPdf } from './fileActions';
+import { Modal } from './Menu';
+import { annotations, useAnnotationCount } from './annotations/store';
+import type { ToolState } from './annotations/Overlay';
+import type { AnnotationTool } from './annotations/types';
+import { HIGHLIGHT_COLORS, INK_COLORS } from './annotations/types';
+
+/** Developer-only features (the local simulator backend) are compiled out of store builds. */
+const DEV_FEATURES = import.meta.env.DEV || import.meta.env.VITE_DEV_FEATURES === '1';
 
 GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -80,6 +95,11 @@ export function App() {
   const [brief, setBrief] = useState<BriefState>({ status: 'idle' });
   const [sidebar, setSidebar] = useState(true);
   const [exploreMode, setExploreMode] = useState(false);
+  const [tipsSeen, setTipsSeen] = useState(() => localStorage.getItem('scisynth.tipsSeen') === '1');
+  const dismissTips = () => {
+    localStorage.setItem('scisynth.tipsSeen', '1');
+    setTipsSeen(true);
+  };
   const [highlight, setHighlight] = useState<{ rects: Rect[]; kind: TargetKind | 'selection' } | null>(null);
   const [popover, setPopover] = useState<Explanation | null>(null);
   const [graph, setGraph] = useState<DoubtGraph | null>(null);
@@ -96,6 +116,28 @@ export function App() {
   const [pageMeta, setPageMeta] = useState<Record<number, PageMeta>>({});
   const [ocrState, setOcrState] = useState<OcrState>({ status: 'idle' });
   const [aiState, setAiState] = useState<AiState>({ busy: [], done: 0 });
+  const [rotation, setRotation] = useState(0);
+  const [zoomMode, setZoomMode] = useState<ZoomMode>('auto');
+  const [leftbar, setLeftbar] = useState(false);
+  const [tools, setTools] = useState<ToolState>({
+    tool: 'select',
+    inkColor: INK_COLORS[0],
+    highlightColor: HIGHLIGHT_COLORS[0],
+    inkWidth: 2,
+  });
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [findCase, setFindCase] = useState(false);
+  const [findWhole, setFindWhole] = useState(false);
+  const [findMatches, setFindMatches] = useState<FindMatch[]>([]);
+  const [findIndex, setFindIndex] = useState(0);
+  const [findSearching, setFindSearching] = useState(false);
+  const [findFocus, setFindFocus] = useState(0);
+  const [printing, setPrinting] = useState<number | null>(null);
+  const [dialog, setDialog] = useState<'props' | 'keys' | null>(null);
+  const [docInfo, setDocInfo] = useState<Record<string, string>>({});
+  const [toast, setToast] = useState<string | null>(null);
+  const annCount = useAnnotationCount();
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const pagesRef = useRef<HTMLDivElement>(null);
@@ -118,7 +160,16 @@ export function App() {
   const graphRef = useRef<DoubtGraph | null>(null);
   const askAbort = useRef<AbortController | null>(null);
   const popPinnedRef = useRef(false);
+  const rotationRef = useRef(0);
+  const toolRef = useRef<AnnotationTool>('select');
+  const zoomModeRef = useRef<ZoomMode>('auto');
+  const baseSizeRef = useRef(baseSize);
+  const toastTimer = useRef(0);
 
+  rotationRef.current = rotation;
+  toolRef.current = tools.tool;
+  zoomModeRef.current = zoomMode;
+  baseSizeRef.current = baseSize;
   settingsRef.current = settings;
   docRef.current = doc;
   pdfRef.current = pdf;
@@ -149,6 +200,217 @@ export function App() {
     });
     return onSettingsChanged(setSettings);
   }, []);
+
+  const themePref: ThemePref = settings?.theme ?? 'system';
+  useEffect(() => applyTheme(themePref), [themePref]);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(null), 2200);
+  }, []);
+
+  /** Scale for a fit mode, given the scroll area size, page size and rotation. */
+  const fitScale = useCallback((mode: ZoomMode, size = baseSizeRef.current, rot = rotationRef.current): number | null => {
+    const sc = scrollRef.current;
+    if (!sc || mode === 'custom') return null;
+    const sideways = rot % 180 !== 0;
+    const w = sideways ? size.h : size.w;
+    const h = sideways ? size.w : size.h;
+    const availW = sc.clientWidth - 40;
+    const availH = sc.clientHeight - 24;
+    const width = availW / w;
+    if (mode === 'page-width') return clampScale(width);
+    if (mode === 'page-fit') return clampScale(Math.min(width, availH / h));
+    return clampScale(Math.min(width, 1.6));
+  }, []);
+
+  const applyZoom = useCallback(
+    (mode: ZoomMode, value?: number) => {
+      setZoomMode(mode);
+      if (mode === 'custom') {
+        if (value) setScale(clampScale(value));
+      } else {
+        const s = fitScale(mode);
+        if (s) setScale(s);
+      }
+    },
+    [fitScale],
+  );
+
+  // ---------- zoom anchoring ----------
+  /** A point of a page that must stay under client (cx, cy) after the next scale change. */
+  const zoomAnchor = useRef<{ page: number; fx: number; fy: number; cx: number; cy: number } | null>(null);
+
+  const captureAnchor = useCallback((cx: number, cy: number) => {
+    const wrap = pagesRef.current;
+    if (!wrap) return null;
+    let best: HTMLElement | null = null;
+    let bestD = Infinity;
+    for (const el of wrap.querySelectorAll<HTMLElement>('.page')) {
+      const r = el.getBoundingClientRect();
+      const d = cy < r.top ? r.top - cy : cy > r.bottom ? cy - r.bottom : 0;
+      if (d < bestD) {
+        bestD = d;
+        best = el;
+      }
+      if (d === 0 || r.top > cy) break;
+    }
+    if (!best) return null;
+    const r = best.getBoundingClientRect();
+    return { page: Number(best.dataset.page), fx: (cx - r.left) / r.width, fy: (cy - r.top) / r.height, cx, cy };
+  }, []);
+
+  const viewCenter = () => {
+    const r = scrollRef.current?.getBoundingClientRect();
+    return r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
+  };
+
+  const clearPreview = () => {
+    const wrap = pagesRef.current;
+    if (wrap) {
+      wrap.style.transform = '';
+      wrap.style.transformOrigin = '';
+      wrap.style.willChange = '';
+    }
+  };
+
+  // After a scale change, drop the pinch preview and scroll the anchored point back under the cursor.
+  useLayoutEffect(() => {
+    clearPreview();
+    const a = zoomAnchor.current;
+    zoomAnchor.current = null;
+    const sc = scrollRef.current;
+    const el = a && pagesRef.current?.querySelector<HTMLElement>(`.page[data-page="${a.page}"]`);
+    if (!a || !sc || !el) return;
+    const r = el.getBoundingClientRect();
+    sc.scrollLeft += r.left + a.fx * r.width - a.cx;
+    sc.scrollTop += r.top + a.fy * r.height - a.cy;
+  }, [scale]);
+
+  const zoomStep = useCallback(
+    (dir: 1 | -1) => {
+      const cur = scaleRef.current;
+      const s = clampScale(dir > 0 ? cur * 1.15 : cur / 1.15);
+      setZoomMode('custom');
+      if (s === cur) return;
+      const c = viewCenter();
+      zoomAnchor.current = c && captureAnchor(c.x, c.y);
+      setScale(s);
+    },
+    [captureAnchor],
+  );
+
+  // Pinch (trackpad Ctrl+wheel, Safari gestures): preview with a CSS transform, re-render crisply once it settles.
+  const pinch = useRef<{ base: number; target: number; raf: number; timer: number } | null>(null);
+
+  const commitPinch = useCallback(() => {
+    const p = pinch.current;
+    if (!p) return;
+    pinch.current = null;
+    cancelAnimationFrame(p.raf);
+    clearTimeout(p.timer);
+    const s = clampScale(p.target);
+    setZoomMode('custom');
+    if (Math.abs(s - scaleRef.current) < 0.001) {
+      zoomAnchor.current = null;
+      clearPreview();
+    } else setScale(s);
+  }, []);
+
+  const pinchTo = useCallback(
+    (next: (base: number, target: number) => number, cx: number, cy: number) => {
+      const wrap = pagesRef.current;
+      const sc = scrollRef.current;
+      if (!wrap || !sc || !pdfRef.current) return;
+      let p = pinch.current;
+      if (!p) {
+        const r = sc.getBoundingClientRect();
+        if (cx < r.left || cx > r.right || cy < r.top || cy > r.bottom) ({ x: cx, y: cy } = viewCenter()!);
+        zoomAnchor.current = captureAnchor(cx, cy);
+        const wr = wrap.getBoundingClientRect();
+        wrap.style.transformOrigin = `${cx - wr.left}px ${cy - wr.top}px`;
+        wrap.style.willChange = 'transform';
+        p = pinch.current = { base: scaleRef.current, target: scaleRef.current, raf: 0, timer: 0 };
+      }
+      const cur = p;
+      cur.target = Math.min(MAX_SCALE, Math.max(MIN_SCALE, next(cur.base, cur.target)));
+      if (!cur.raf)
+        cur.raf = requestAnimationFrame(() => {
+          cur.raf = 0;
+          if (pinch.current === cur) wrap.style.transform = `scale(${cur.target / cur.base})`;
+        });
+      clearTimeout(cur.timer);
+      cur.timer = window.setTimeout(commitPinch, 180);
+    },
+    [captureAnchor, commitPinch],
+  );
+
+  useEffect(() => {
+    // Window-level and non-passive, so Ctrl+wheel anywhere never zooms the browser page.
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
+      // Trackpads send small fractional deltas; a mouse notch (~100) is capped to one ~1.28x step.
+      const d = Math.max(-25, Math.min(25, e.deltaY * unit));
+      pinchTo((_, t) => t * Math.exp(-d * 0.01), e.clientX, e.clientY);
+    };
+    type GestureEv = Event & { scale: number; clientX: number; clientY: number };
+    let gestureBase = 0;
+    const gStart = (e: Event) => {
+      e.preventDefault();
+      gestureBase = pinch.current?.base ?? scaleRef.current;
+    };
+    const gChange = (e: Event) => {
+      e.preventDefault();
+      const g = e as GestureEv;
+      pinchTo(() => gestureBase * g.scale, g.clientX, g.clientY);
+    };
+    const gEnd = (e: Event) => {
+      e.preventDefault();
+      commitPinch();
+    };
+    window.addEventListener('wheel', onWheel, { passive: false });
+    window.addEventListener('gesturestart', gStart);
+    window.addEventListener('gesturechange', gChange);
+    window.addEventListener('gestureend', gEnd);
+    return () => {
+      window.removeEventListener('wheel', onWheel);
+      window.removeEventListener('gesturestart', gStart);
+      window.removeEventListener('gesturechange', gChange);
+      window.removeEventListener('gestureend', gEnd);
+    };
+  }, [pinchTo, commitPinch]);
+
+  // Fit modes follow the window / sidebars.
+  useEffect(() => {
+    const sc = scrollRef.current;
+    if (!sc) return;
+    let raf = 0;
+    const ro = new ResizeObserver(() => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        const s = fitScale(zoomModeRef.current);
+        if (s) setScale((cur) => (Math.abs(cur - s) > 0.005 ? s : cur));
+      });
+    });
+    ro.observe(sc);
+    return () => {
+      ro.disconnect();
+      cancelAnimationFrame(raf);
+    };
+  }, [fitScale]);
+
+  useEffect(() => {
+    const s = fitScale(zoomModeRef.current, baseSize, rotation);
+    if (s) setScale(s);
+  }, [rotation, baseSize, fitScale]);
+
+  // Load the document's annotations.
+  useEffect(() => {
+    if (doc) void annotations.load(doc.fp);
+  }, [doc]);
 
   // ---------- loading ----------
   const openPdf = useCallback(
@@ -188,9 +450,35 @@ export function App() {
         setTitle(t);
 
         const first = (await p.getPage(1)).getViewport({ scale: 1 });
-        setBaseSize({ w: first.width, h: first.height });
-        const avail = (scrollRef.current?.clientWidth ?? 1000) - 48;
-        setScale(clampScale(Math.min(avail / first.width, 1.6)));
+        const size = { w: first.width, h: first.height };
+        setBaseSize(size);
+        setRotation(0);
+        rotationRef.current = 0;
+        setZoomMode('auto');
+        zoomModeRef.current = 'auto';
+        setScale(fitScale('auto', size, 0) ?? 1.25);
+        setFindMatches([]);
+        setTools((t) => ({ ...t, tool: 'select' }));
+        const info = (meta?.info ?? {}) as Record<string, unknown>;
+        const pick = (k: string) => (typeof info[k] === 'string' ? (info[k] as string).trim() : '');
+        const pdfDate = (s: string) => {
+          const m = /D:(\d{4})(\d{2})?(\d{2})?/.exec(s);
+          return m ? new Date(+m[1], (+(m[2] ?? 1) || 1) - 1, +(m[3] ?? 1) || 1).toLocaleDateString() : s;
+        };
+        setDocInfo({
+          'File name': 'url' in src ? fileNameFromUrl(src.url) : src.name,
+          Title: pick('Title'),
+          Author: pick('Author'),
+          Subject: pick('Subject'),
+          Keywords: pick('Keywords'),
+          Created: pdfDate(pick('CreationDate')),
+          Modified: pdfDate(pick('ModDate')),
+          Creator: pick('Creator'),
+          Producer: pick('Producer'),
+          'PDF version': (info.PDFFormatVersion as string) ?? '',
+          Pages: String(p.numPages),
+          'Page size': `${Math.round((first.width / 72) * 25.4)} × ${Math.round((first.height / 72) * 25.4)} mm`,
+        });
 
         const ctx = await DocContext.open(p, 'url' in src ? src.url : `${src.name}:${src.data.byteLength}`, t);
         currentPageRef.current = 1;
@@ -213,7 +501,7 @@ export function App() {
         setProgress(null);
       }
     },
-    [fileParam],
+    [fileParam, fitScale],
   );
 
   useEffect(() => {
@@ -582,7 +870,7 @@ export function App() {
   const viewportFor = (page: number): PageViewport | undefined => {
     const p = pdfRef.current;
     if (!p) return undefined;
-    const k = `${page}@${scaleRef.current}`;
+    const k = `${page}@${scaleRef.current}@${rotationRef.current}`;
     return viewportCache.current.get(k);
   };
 
@@ -592,6 +880,8 @@ export function App() {
     const s = settingsRef.current;
     if (!ctx || !p || !s) return;
     if (!(keyHeld.current || exploreRef.current)) return;
+    // Annotation tools own the pointer.
+    if (toolRef.current !== 'select') return;
     // The reader is in a follow-up conversation in the popover: don't replace it.
     if (popPinnedRef.current) return;
     const { x, y } = mouse.current;
@@ -600,10 +890,11 @@ export function App() {
     const pageEl = el.closest<HTMLElement>('.page');
     if (!pageEl) return;
     const pageNum = Number(pageEl.dataset.page);
-    const k = `${pageNum}@${scaleRef.current}`;
+    const k = `${pageNum}@${scaleRef.current}@${rotationRef.current}`;
     let vp = viewportCache.current.get(k);
     if (!vp) {
-      vp = (await p.getPage(pageNum)).getViewport({ scale: scaleRef.current });
+      const pg = await p.getPage(pageNum);
+      vp = pg.getViewport({ scale: scaleRef.current, rotation: (pg.rotate + rotationRef.current) % 360 });
       viewportCache.current.set(k, vp);
     }
     const data = ctx.peekPage(pageNum) ?? (await ctx.getPage(pageNum));
@@ -657,7 +948,10 @@ export function App() {
         if (!explainSelection()) scheduleHitTest();
         return;
       }
-      if (e.key === 'Escape') closePopover();
+      if (e.key === 'Escape') {
+        closePopover();
+        setTools((t) => (t.tool === 'lasso' ? { ...t, tool: 'select' } : t));
+      }
       const typing = (e.target as HTMLElement)?.closest?.('input, textarea, select');
       if (!typing && (keyHeld.current || exploreRef.current) && !e.ctrlKey && !e.metaKey) {
         const n = { '1': 'auto', '2': 'word', '3': 'sentence', '4': 'paragraph' }[e.key] as Granularity | undefined;
@@ -675,14 +969,15 @@ export function App() {
       }
       if ((e.ctrlKey || e.metaKey) && (e.key === '=' || e.key === '+')) {
         e.preventDefault();
-        setScale((s) => clampScale(s * 1.15));
+        zoomStep(1);
       }
       if ((e.ctrlKey || e.metaKey) && e.key === '-') {
         e.preventDefault();
-        setScale((s) => clampScale(s / 1.15));
+        zoomStep(-1);
       }
       if ((e.ctrlKey || e.metaKey) && e.key === '0') {
         e.preventDefault();
+        setZoomMode('custom');
         setScale(1);
       }
     };
@@ -709,7 +1004,7 @@ export function App() {
       window.removeEventListener('keyup', up);
       window.removeEventListener('blur', blur);
     };
-  }, [scheduleHitTest, explainSelection, closePopover, popover]);
+  }, [scheduleHitTest, explainSelection, closePopover, popover, zoomStep]);
 
   const onMouseMove = (e: React.MouseEvent) => {
     mouse.current = { x: e.clientX, y: e.clientY };
@@ -717,16 +1012,14 @@ export function App() {
     if (keyHeld.current || exploreRef.current) scheduleHitTest();
   };
 
-  // Ctrl+wheel zooms; Alt+wheel changes hover granularity. Must be non-passive to preventDefault.
+  // Alt+wheel changes hover granularity (Ctrl+wheel zoom is handled at window level). Non-passive to preventDefault.
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     let acc = 0;
     const fn = (e: WheelEvent) => {
-      if (e.ctrlKey) {
-        e.preventDefault();
-        setScale((s) => clampScale(s * (e.deltaY < 0 ? 1.1 : 1 / 1.1)));
-      } else if (keyHeld.current) {
+      if (e.ctrlKey) return;
+      if (keyHeld.current) {
         e.preventDefault();
         acc += e.deltaY;
         if (Math.abs(acc) >= 60) {
@@ -767,12 +1060,250 @@ export function App() {
     setPopover(null);
     hoverKey.current = '';
     viewportCache.current.clear();
-  }, [scale]);
+  }, [scale, rotation]);
 
-  const scrollToPage = (n: number) => {
-    const el = pagesRef.current?.querySelector<HTMLElement>(`.page[data-page="${n}"]`);
+  const scrollToPage = useCallback((n: number) => {
+    const p = pdfRef.current;
+    if (!p) return;
+    const page = Math.min(p.numPages, Math.max(1, n));
+    const el = pagesRef.current?.querySelector<HTMLElement>(`.page[data-page="${page}"]`);
     if (el && scrollRef.current) scrollRef.current.scrollTop = el.offsetTop - 12;
-  };
+    currentPageRef.current = page;
+    setCurrentPage(page);
+  }, []);
+
+  const rotate = useCallback((dir: 1 | -1) => {
+    const cur = currentPageRef.current;
+    setRotation((r) => (r + (dir > 0 ? 90 : 270)) % 360);
+    requestAnimationFrame(() => requestAnimationFrame(() => scrollToPage(cur)));
+  }, [scrollToPage]);
+
+  // ---------- find ----------
+  useEffect(() => {
+    if (!pdf || !findOpen || !findQuery.trim()) {
+      setFindMatches([]);
+      setFindSearching(false);
+      return;
+    }
+    const ac = new AbortController();
+    const t = window.setTimeout(() => {
+      setFindSearching(true);
+      let first = true;
+      void findAll(pdf, findQuery, { caseSensitive: findCase, wholeWord: findWhole }, ac.signal, (found) => {
+        if (ac.signal.aborted) return;
+        setFindMatches(found.slice());
+        if (first && found.length) {
+          first = false;
+          const from = currentPageRef.current;
+          const i = found.findIndex((m) => m.page >= from);
+          setFindIndex(i >= 0 ? i : 0);
+        }
+      }).then((all) => {
+        if (ac.signal.aborted) return;
+        setFindMatches(all);
+        setFindSearching(false);
+        if (first) setFindIndex(0);
+      });
+    }, 180);
+    return () => {
+      clearTimeout(t);
+      ac.abort();
+    };
+  }, [pdf, findOpen, findQuery, findCase, findWhole]);
+
+  const findByPage = useMemo(() => {
+    const m = new Map<number, PageFind>();
+    findMatches.forEach((match, i) => {
+      let f = m.get(match.page);
+      if (!f) m.set(match.page, (f = { rects: [], active: -1 }));
+      if (i === findIndex) f.active = f.rects.length;
+      f.rects.push(match.rects);
+    });
+    return m;
+  }, [findMatches, findIndex]);
+
+  // Scroll the active match into view.
+  useEffect(() => {
+    const match = findMatches[findIndex];
+    if (!match) return;
+    const sc = scrollRef.current;
+    const pageEl = pagesRef.current?.querySelector<HTMLElement>(`.page[data-page="${match.page}"]`);
+    if (!sc || !pageEl) return;
+    requestAnimationFrame(() => {
+      const hit = pageEl.querySelector<SVGElement>('.find-hit.active');
+      if (hit) {
+        const hr = hit.getBoundingClientRect();
+        const sr = sc.getBoundingClientRect();
+        if (hr.top < sr.top + 40 || hr.bottom > sr.bottom - 40) sc.scrollTop += hr.top - sr.top - sc.clientHeight / 3;
+        if (hr.left < sr.left || hr.right > sr.right) sc.scrollLeft += hr.left - sr.left - sc.clientWidth / 3;
+      } else if (pageEl.offsetTop > sc.scrollTop + sc.clientHeight || pageEl.offsetTop + pageEl.offsetHeight < sc.scrollTop) {
+        sc.scrollTop = pageEl.offsetTop - 12;
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [findIndex, findMatches.length > 0 ? findMatches[findIndex]?.page : 0]);
+
+  const findStep = useCallback(
+    (dir: 1 | -1) => {
+      if (!findMatches.length) return;
+      setFindIndex((i) => (i + dir + findMatches.length) % findMatches.length);
+    },
+    [findMatches.length],
+  );
+
+  const openFind = useCallback(() => {
+    setFindOpen(true);
+    setFindFocus((n) => n + 1);
+  }, []);
+
+  // ---------- file actions ----------
+  const fileName = useCallback(() => pdfFileName(title, fileParam), [title, fileParam]);
+  const onDownload = useCallback(async () => {
+    if (!pdf) return;
+    try {
+      await downloadPdf(pdf, fileName());
+    } catch (e) {
+      showToast(`Download failed: ${(e as Error).message}`);
+    }
+  }, [pdf, fileName, showToast]);
+  const onSaveAs = useCallback(async () => {
+    if (!pdf) return;
+    try {
+      if (await saveAsPdf(pdf, fileName())) showToast('Saved');
+    } catch (e) {
+      showToast(`Save failed: ${(e as Error).message}`);
+    }
+  }, [pdf, fileName, showToast]);
+  const onPrint = useCallback(async () => {
+    if (!pdf || printing !== null) return;
+    setPrinting(0);
+    try {
+      await printPdf(pdf, rotationRef.current, (f) => setPrinting(f));
+    } catch (e) {
+      showToast(`Print failed: ${(e as Error).message}`);
+    } finally {
+      setPrinting(null);
+    }
+  }, [pdf, printing, showToast]);
+
+  const presentRef = useRef(false);
+  const onPresent = useCallback(async () => {
+    const sc = scrollRef.current;
+    if (!sc || !pdfRef.current) return;
+    const page = currentPageRef.current;
+    try {
+      await document.documentElement.requestFullscreen();
+      presentRef.current = true;
+      document.documentElement.classList.add('presenting');
+      setZoomMode('page-fit');
+      requestAnimationFrame(() => requestAnimationFrame(() => scrollToPage(page)));
+    } catch {
+      showToast('Full screen is not available here');
+    }
+  }, [scrollToPage, showToast]);
+  useEffect(() => {
+    const fn = () => {
+      if (!document.fullscreenElement && presentRef.current) {
+        presentRef.current = false;
+        document.documentElement.classList.remove('presenting');
+        const page = currentPageRef.current;
+        setZoomMode('auto');
+        requestAnimationFrame(() => requestAnimationFrame(() => scrollToPage(page)));
+      }
+    };
+    document.addEventListener('fullscreenchange', fn);
+    return () => document.removeEventListener('fullscreenchange', fn);
+  }, [scrollToPage]);
+
+  const setTheme = useCallback((t: ThemePref) => {
+    if (settingsRef.current) void saveSettings({ ...settingsRef.current, theme: t });
+    setSettings((s) => (s ? { ...s, theme: t } : s));
+  }, []);
+
+  const fileInput = useRef<HTMLInputElement>(null);
+
+  // ---------- circle to search ----------
+  const onLasso = useCallback(
+    async (page: number, box: Box, css: { x: number; y: number; w: number; h: number }) => {
+      const ctx = docRef.current;
+      const pageEl = pagesRef.current?.querySelector<HTMLElement>(`.page[data-page="${page}"]`);
+      if (!ctx || !pageEl) return;
+      const anchor: Rect = { left: pageEl.offsetLeft + css.x, top: pageEl.offsetTop + css.y, width: css.w, height: css.h };
+      const data = ctx.peekPage(page) ?? (await ctx.getPage(page).catch(() => undefined));
+      const inside = (b: Box) => b.x0 < box.x1 && b.x1 > box.x0 && b.y0 < box.y1 && b.y1 > box.y0;
+      const text = (data?.blocks ?? [])
+        .filter((b) => inside(b))
+        .map((b) => b.text)
+        .join('\n')
+        .trim()
+        .slice(0, 2500);
+      const r = (v: number) => Math.round(v);
+      hoverKey.current = '';
+      setHighlight({ rects: [anchor], kind: 'region' });
+      void explain(
+        {
+          page,
+          kind: text ? 'paragraph' : 'region',
+          text,
+          rects: [box],
+          box,
+          key: `lasso:${page}:${r(box.x0)},${r(box.y0)},${r(box.x1)},${r(box.y1)}`,
+          vision: true,
+          caption: 'Circled region',
+        },
+        anchor,
+      );
+    },
+    [explain],
+  );
+
+  // ---------- global shortcuts (Firefox/Edge style) ----------
+  useEffect(() => {
+    const fn = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      const typing = (e.target as HTMLElement)?.closest?.('input, textarea, select, [contenteditable]');
+      const k = e.key.toLowerCase();
+      if (mod && k === 's') {
+        e.preventDefault();
+        void onSaveAs();
+      } else if (mod && k === 'p') {
+        e.preventDefault();
+        void onPrint();
+      } else if (mod && k === 'f') {
+        e.preventDefault();
+        openFind();
+      } else if (mod && k === 'o') {
+        e.preventDefault();
+        fileInput.current?.click();
+      } else if (e.key === 'F3' || (mod && k === 'g')) {
+        e.preventDefault();
+        if (!findOpen) openFind();
+        else findStep(e.shiftKey ? -1 : 1);
+      } else if (e.key === 'F4') {
+        e.preventDefault();
+        setLeftbar((v) => !v);
+      } else if (e.key === 'F5' && !mod) {
+        e.preventDefault();
+        void onPresent();
+      } else if (mod && k === 'z' && !typing) {
+        e.preventDefault();
+        if (!annotations.undo()) showToast('Nothing to undo');
+      } else if (!typing && !mod && !e.altKey && !keyHeld.current && !exploreRef.current) {
+        const tool = ({ s: 'select', h: 'highlight', d: 'pen', n: 'note', e: 'eraser', l: 'lasso' } as const)[k];
+        if (k === 'r') rotate(e.shiftKey ? -1 : 1);
+        else if (e.key === 'Home') scrollToPage(1);
+        else if (e.key === 'End') scrollToPage(pdfRef.current?.numPages ?? 1);
+        else if (e.key === '?') setDialog('keys');
+        else if (tool && pdfRef.current) setTools((t) => ({ ...t, tool }));
+        else if ((e.key === 'PageDown' || e.key === 'ArrowRight') && document.fullscreenElement) scrollToPage(currentPageRef.current + 1);
+        else if ((e.key === 'PageUp' || e.key === 'ArrowLeft') && document.fullscreenElement) scrollToPage(currentPageRef.current - 1);
+        else return;
+        e.preventDefault();
+      }
+    };
+    window.addEventListener('keydown', fn);
+    return () => window.removeEventListener('keydown', fn);
+  }, [onSaveAs, onPrint, openFind, findOpen, findStep, onPresent, rotate, scrollToPage, showToast, keyHeld]);
 
   const onFile = async (f: File | undefined) => {
     if (!f) return;
@@ -807,75 +1338,111 @@ export function App() {
         void onFile(e.dataTransfer.files[0]);
       }}
     >
-      <header className="toolbar">
-        <div className="brand">✦ Sci-Synth</div>
-        <div className="title" title={title}>
-          {title}
-        </div>
-        {pdf && (
-          <>
-            <div className="pager">
-              <input
-                type="number"
-                min={1}
-                max={pdf.numPages}
-                value={currentPage}
-                onChange={(e) => {
-                  const n = Math.min(pdf.numPages, Math.max(1, Number(e.target.value) || 1));
-                  setCurrentPage(n);
-                  currentPageRef.current = n;
-                  scrollToPage(n);
-                }}
-              />
-              <span>/ {pdf.numPages}</span>
-            </div>
-            <div className="zoom">
-              <button onClick={() => setScale((s) => clampScale(s / 1.15))} title="Zoom out (Ctrl -)">
-                −
-              </button>
-              <span>{Math.round(scale * 100)}%</span>
-              <button onClick={() => setScale((s) => clampScale(s * 1.15))} title="Zoom in (Ctrl +)">
-                +
-              </button>
-            </div>
-            <div className="seg" title={`Hover target size. While holding ${triggerLabel}: scroll wheel or keys 1–4.`}>
-              {GRANULARITIES.map((g, i) => (
-                <button
-                  key={g}
-                  className={granularity === g ? 'on' : ''}
-                  onClick={() => {
-                    granRef.current = g;
-                    setGranularity(g);
-                    hoverKey.current = '';
-                  }}
-                >
-                  <small>{i + 1}</small> {GRAN_LABEL[g]}
-                </button>
-              ))}
-            </div>
-            <button
-              className={`explore-toggle ${exploreMode ? 'on' : ''}`}
-              onClick={() => {
-                setExploreMode((v) => !v);
-                hoverKey.current = '';
-              }}
-              title={`Explore mode: explain on hover without holding ${triggerLabel}`}
-            >
-              ✦ Explore {exploreMode ? 'ON' : 'OFF'}
+      <Toolbar
+        pdf={pdf}
+        title={title}
+        currentPage={currentPage}
+        onGoPage={scrollToPage}
+        scale={scale}
+        zoomMode={zoomMode}
+        onZoom={applyZoom}
+        onZoomStep={zoomStep}
+        leftbar={leftbar}
+        onToggleLeftbar={() => setLeftbar((v) => !v)}
+        findOpen={findOpen}
+        onToggleFind={() => (findOpen ? setFindOpen(false) : openFind())}
+        rightbar={sidebar}
+        onToggleRightbar={() => setSidebar((v) => !v)}
+        onRotate={rotate}
+        onPrint={() => void onPrint()}
+        printing={printing}
+        onDownload={() => void onDownload()}
+        onSaveAs={() => void onSaveAs()}
+        onOpenFile={() => fileInput.current?.click()}
+        onPresent={() => void onPresent()}
+        onProperties={() => setDialog('props')}
+        onShortcuts={() => setDialog('keys')}
+        theme={themePref}
+        onTheme={setTheme}
+        exploreMode={exploreMode}
+        onExplore={() => {
+          setExploreMode((v) => !v);
+          hoverKey.current = '';
+        }}
+        granularity={granularity}
+        onGranularity={(g) => {
+          granRef.current = g;
+          setGranularity(g);
+          hoverKey.current = '';
+        }}
+        triggerLabel={triggerLabel}
+        tools={tools}
+        setTools={setTools}
+        annotationCount={annCount}
+        onUndo={() => {
+          if (!annotations.undo()) showToast('Nothing to undo');
+        }}
+        onClearAnnotations={() => {
+          if (confirm(`Remove all ${annCount} annotation(s) from this document?`)) annotations.clearAll();
+        }}
+      />
+      <input
+        ref={fileInput}
+        type="file"
+        accept="application/pdf,.pdf"
+        hidden
+        onChange={(e) => {
+          void onFile(e.target.files?.[0]);
+          e.target.value = '';
+        }}
+      />
+      {findOpen && pdf && (
+        <FindBar
+          query={findQuery}
+          setQuery={setFindQuery}
+          caseSensitive={findCase}
+          setCaseSensitive={setFindCase}
+          wholeWord={findWhole}
+          setWholeWord={setFindWhole}
+          total={findMatches.length}
+          index={findIndex}
+          searching={findSearching}
+          onNext={() => findStep(1)}
+          onPrev={() => findStep(-1)}
+          onClose={() => setFindOpen(false)}
+          focusTick={findFocus}
+        />
+      )}
+      {pdf && settings && !isConfigured(settings) ? (
+        <div className="tip-bar warn" role="status">
+          <span>
+            <b>Connect an AI provider</b> to use explanations and circle to search. Sci-Synth uses your own API key.
+          </span>
+          <span className="tip-actions">
+            <button className="btn primary" onClick={() => chrome.runtime.openOptionsPage()}>
+              Open Settings
             </button>
-          </>
-        )}
-        <label className="btn">
-          Open PDF
-          <input type="file" accept="application/pdf,.pdf" hidden onChange={(e) => void onFile(e.target.files?.[0])} />
-        </label>
-        <button className="btn" onClick={() => setSidebar((v) => !v)}>
-          {sidebar ? 'Hide panel' : 'Show panel'}
-        </button>
-        <button className="btn" onClick={() => chrome.runtime.openOptionsPage()}>
-          ⚙
-        </button>
-      </header>
+          </span>
+        </div>
+      ) : (
+        pdf &&
+        !tipsSeen && (
+          <div className="tip-bar" role="status">
+            <span className="tip-item">
+              <Icon.sparkle size={15} /> Hold <kbd>{triggerLabel}</kbd> and hover any sentence, equation or figure to explain it
+            </span>
+            <span className="tip-item">
+              <Icon.lasso size={15} /> Press <kbd>L</kbd> or click <b>Circle to search</b>, then circle a region
+            </span>
+            <span className="tip-actions">
+              <button className="btn" onClick={dismissTips}>
+                Got it
+              </button>
+            </span>
+          </div>
+        )
+      )}
+      {tools.tool === 'lasso' && pdf && <div className="lasso-hint">Draw a circle around anything to explain it · Esc to cancel</div>}
 
       {progress !== null && (
         <div className="progress">
@@ -884,8 +1451,9 @@ export function App() {
       )}
 
       <div className="body">
+        {leftbar && pdf && <ThumbSidebar pdf={pdf} currentPage={currentPage} rotation={rotation} onGo={scrollToPage} />}
         <div
-          className={`scroll ${keyHeldUi || exploreMode ? 'exploring' : ''}`}
+          className={`scroll ${keyHeldUi || exploreMode ? 'exploring' : ''} tool-${tools.tool}`}
           ref={scrollRef}
           onMouseMove={onMouseMove}
           onScroll={onScroll}
@@ -930,7 +1498,18 @@ export function App() {
           {pdf && (
             <div className="pages" ref={pagesRef}>
               {pageNums.map((n) => (
-                <PageView key={n} pdf={pdf} pageNum={n} scale={scale} baseSize={baseSize} ocr={ocrPages.get(n)} />
+                <PageView
+                  key={n}
+                  pdf={pdf}
+                  pageNum={n}
+                  scale={scale}
+                  rotation={rotation}
+                  baseSize={baseSize}
+                  ocr={ocrPages.get(n)}
+                  tools={tools}
+                  find={findByPage.get(n)}
+                  onLasso={onLasso}
+                />
               ))}
               {highlight &&
                 highlight.rects.map((r, i) => (
@@ -1163,12 +1742,64 @@ export function App() {
                   {brief.status === 'ready' && <pre className="brief">{brief.text}</pre>}
                 </div>
                 {settings && fileParam && siteKey(fileParam) && <SiteToggle settings={settings} site={siteKey(fileParam)!} />}
-                {pdf && settings && <SimulatePanel pdf={pdf} backendUrl={settings.simBackendUrl} />}
+                {DEV_FEATURES && pdf && settings && <SimulatePanel pdf={pdf} backendUrl={settings.simBackendUrl} />}
               </>
             )}
           </aside>
         )}
       </div>
+      {toast && <div className="toast" role="status">{toast}</div>}
+      {printing !== null && (
+        <div className="print-progress" role="status">
+          Preparing document for printing… {Math.round(printing * 100)}%
+        </div>
+      )}
+      {dialog === 'props' && (
+        <Modal title="Document properties" onClose={() => setDialog(null)}>
+          <dl className="props">
+            {Object.entries(docInfo)
+              .filter(([, v]) => v)
+              .map(([k, v]) => (
+                <div key={k}>
+                  <dt>{k}</dt>
+                  <dd>{v}</dd>
+                </div>
+              ))}
+          </dl>
+        </Modal>
+      )}
+      {dialog === 'keys' && (
+        <Modal title="Keyboard shortcuts" onClose={() => setDialog(null)}>
+          <dl className="props keys">
+            {(
+              [
+                [`Hold ${triggerLabel} + point`, 'Explain what is under the pointer'],
+                [`${triggerLabel} + wheel / 1–4`, 'Change hover target size'],
+                ['Ctrl + F, F3', 'Find in document / next match'],
+                ['Ctrl + S', 'Save as'],
+                ['Ctrl + P', 'Print'],
+                ['Ctrl + O', 'Open a PDF'],
+                ['Ctrl + + / − / 0', 'Zoom in / out / actual size'],
+                ['R / Shift + R', 'Rotate clockwise / counter-clockwise'],
+                ['Home / End', 'First / last page'],
+                ['F4', 'Toggle page thumbnails'],
+                ['F5', 'Presentation mode'],
+                ['S H D N E', 'Select, highlight, draw, note, eraser'],
+                ['L', 'Circle to search'],
+                ['Ctrl + Z', 'Undo last annotation change'],
+                ['Esc', 'Close popover / find bar'],
+              ] as const
+            ).map(([k, v]) => (
+              <div key={k}>
+                <dt>
+                  <kbd>{k}</kbd>
+                </dt>
+                <dd>{v}</dd>
+              </div>
+            ))}
+          </dl>
+        </Modal>
+      )}
     </div>
   );
 }
